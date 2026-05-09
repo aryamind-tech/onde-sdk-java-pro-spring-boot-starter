@@ -1,0 +1,90 @@
+/*
+ * Copyright (c) 2026 Aryamind SARL. All rights reserved.
+ *
+ * This file is part of Onde commercial software.
+ * Use is governed by the proprietary license at the repository root
+ * (see LICENSE.md). Commercial license terms apply.
+ */
+package io.onde.sdk.pro.spring;
+
+import io.onde.protocol.crypto.KeyFingerprint;
+import io.onde.sdk.EventSigner;
+import io.onde.sdk.persistence.ChainHead;
+import io.onde.sdk.persistence.ChainHeadStore;
+import io.onde.sdk.persistence.ConsumerCheckpointer;
+import io.onde.sdk.pro.runtime.OndeRuntime;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * In-memory {@link OndeRuntime} helpers for the starter's structural tests.
+ *
+ * <p>The full byte-identity proof between the annotation runtime and the direct API ships in
+ * {@code onde-sdk-java-pro}'s {@code AnnotationVsDirectApiByteIdentityTest}; these helpers
+ * just produce a buildable runtime so the auto-config wiring tests can exercise bean
+ * conditions without touching disk or RocksDB.
+ */
+final class TestRuntimes {
+
+    private TestRuntimes() {}
+
+    static OndeRuntime minimal() {
+        try {
+            KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+            g.initialize(new ECGenParameterSpec("secp256r1"));
+            KeyPair kp = g.generateKeyPair();
+            byte[] fp = KeyFingerprint.fingerprint(kp.getPublic());
+            return OndeRuntime.builder()
+                    .chainHeadStore(new InMemoryChainHeadStore())
+                    .consumerCheckpointer(new InMemoryConsumerCheckpointer())
+                    .signer(new EventSigner(kp.getPrivate()))
+                    .producerKeyFingerprint(fp)
+                    .sink(event -> {})
+                    .build();
+        } catch (Exception e) {
+            throw new IllegalStateException("test runtime build failed", e);
+        }
+    }
+
+    /** Trivial in-memory ChainHeadStore for tests. */
+    static final class InMemoryChainHeadStore implements ChainHeadStore {
+        private final Map<String, ChainHead> heads = new HashMap<>();
+
+        @Override
+        public synchronized Optional<ChainHead> getHead(String producerId, int shardId) {
+            return Optional.ofNullable(heads.get(producerId + "/" + shardId));
+        }
+
+        @Override
+        public synchronized boolean compareAndSwap(
+                String producerId, int shardId, ChainHead expected, ChainHead next) {
+            String k = producerId + "/" + shardId;
+            ChainHead current = heads.getOrDefault(k, ChainHead.GENESIS);
+            if (!current.equals(expected)) {
+                return false;
+            }
+            heads.put(k, next);
+            return true;
+        }
+    }
+
+    /** Trivial in-memory ConsumerCheckpointer for tests. */
+    static final class InMemoryConsumerCheckpointer implements ConsumerCheckpointer {
+        private final Map<String, ChainHead> ckpt = new HashMap<>();
+
+        @Override
+        public synchronized Optional<ChainHead> getCheckpoint(String consumerId, String producerId) {
+            return Optional.ofNullable(ckpt.get(consumerId + "@" + producerId));
+        }
+
+        @Override
+        public synchronized void recordCheckpoint(
+                String consumerId, String producerId, ChainHead position) {
+            ckpt.put(consumerId + "@" + producerId, position);
+        }
+    }
+}
