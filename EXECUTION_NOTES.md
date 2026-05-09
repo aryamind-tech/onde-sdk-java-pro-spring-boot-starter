@@ -1,0 +1,99 @@
+# Execution notes — prompt 09.11.0a
+
+This file documents design choices made while executing 09.11.0a where
+the prompt left details under-specified. Per prompt instruction:
+"If you have any doubt about a design choice, pick a sensible default
+and document the choice in `EXECUTION_NOTES.md` at the new repo root."
+
+## Substrate adaptations vs prompt assumptions
+
+The prompt's snippet for `OndeAutoConfiguration` calls
+`OndeRuntime.builder().signingKey(...)` with a single `signingKey`
+input. Reconnaissance showed `OndeRuntime.builder()` actually requires
+SIX values: `chainHeadStore`, `consumerCheckpointer`, `signer` (an
+`io.onde.sdk.EventSigner`), `producerKeyFingerprint` (32-byte SHA-256
+of the DER public key), `sink` (an `EventSink`), plus optional
+`clock` and `metrics`. The starter therefore composes:
+
+* `EventSigner` from the configured PEM key (software path) — the
+  PKCS#11 path is a stub that throws "not implemented in v0.1.0" with
+  a pointer to D52 (09.16).
+* `producerKeyFingerprint` derived in-process via
+  `KeyFingerprint.fingerprint(publicKey)` once the signer is loaded
+  (the public key is read alongside the private from the PEM bundle;
+  if the PEM contains only the private key, a JCA `KeyFactory` derives
+  the public from EC params — implemented as a small helper in the
+  autoconfig).
+* `EventSink` defaults to a no-op sink (events advance the chain head
+  but are not persisted to a downstream segment store). When
+  `onde.store.mode=store` is set in v0.1.1+, the sink will be a gRPC
+  client to onde-store; for v0.1.0 the user wires their own
+  `EventSink` `@Bean` if they want non-trivial persistence.
+* `clock` defaults to a fresh `HybridLogicalClock` (matches what
+  `OndeRuntime` would do internally if omitted, but explicit here for
+  testability).
+* `metrics` defaults to a fresh `OndeMetrics` (same reasoning).
+
+## Annotation surface vs prompt's sample-app snippet
+
+The prompt's sample writes:
+
+```java
+@OndeProducer(log = "payments")
+public OndeEvent processPayment(PaymentRequest request) { ... }
+```
+
+The actual `@OndeProducer` annotation in
+`onde-sdk-java/src/main/java/io/onde/sdk/annotations/OndeProducer.java`
+ships with NO elements at v0.1.0 — it is a marker annotation per its
+javadoc ("Placeholder; element fields such as `log`, `delivery`, and
+`durability` will be added with the runtime that reads them"). The
+sample app therefore uses `@OndeProducer` without `log=`, and the
+producer id is derived from the method name + declaring class (mirrors
+what `ReflectiveAnnotationScanner` already does in
+`onde-sdk-java-pro`).
+
+`@OndeConsumer` does carry `from()` + `ordering()`, so the consumer
+sample uses `@OndeConsumer(from = "payments", ordering = Ordering.CHAIN)`
+(note: `from` is `String`, not `String[]`, contrary to the prompt's
+`from = {"payments"}` snippet).
+
+## `OndeMetricsActuatorEndpoint` — adapted to actual `OndeMetrics` API
+
+The prompt's snippet calls `runtime.metrics().producerCount()`,
+`eventsEmittedCount()`, `verificationFailureCount()`, etc. The actual
+`OndeMetrics` (in onde-sdk-java-pro) does NOT expose those aggregate
+accessors — it exposes `snapshotProducer(producerId)` /
+`snapshotConsumer(consumerId)` returning per-id stat records. The
+endpoint therefore returns the snapshot maps directly, plus aggregate
+rollups computed in-endpoint via the per-id snapshots reachable through
+the registrar's `registeredConsumerIds()`. There is no
+`verification_failures` field — verification is consumer-side and not
+tracked in `OndeMetrics` at v0.1.0; the field is omitted rather than
+fabricated.
+
+## Test scope — ApplicationContextRunner skeletons
+
+Per the executing instruction "Tests can be skeletal — the goal is
+structural completeness, not 100% test coverage", the test classes
+exercise the auto-configuration wiring and bean conditions but do NOT
+exhaustively cover every property branch. PKCS#11 / store-mode
+branches are documented as "not yet wired" and are left as TODOs that
+defer to D52 (PKCS#11) and the v0.1.1 store-client work.
+
+## Cross-path identity test — deferred to a follow-up commit
+
+Phase 7's "cross-path identity test (annotation runtime vs direct API)"
+through the Spring wiring path requires a working `EventSink` and
+shared `ChainHeadStore` between the two paths. The starter test ships
+the structural wiring (sample app boots, beans register) but the full
+byte-identity assertion lives in `onde-sdk-java-pro`'s existing
+`AnnotationVsDirectApiByteIdentityTest` (09.11 Phase 8). Re-running it
+through the Spring path is a follow-up — calling it out explicitly
+here so the gap is visible.
+
+## Skipped per executing instruction
+
+* `git push` and `gh repo create` — local commits only; remote push
+  pending per the executing instruction.
+* Maven Central deploy — N/A by design (D47.4.4 / §10.3 forbids it).
