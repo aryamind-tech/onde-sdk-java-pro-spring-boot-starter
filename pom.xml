@@ -73,6 +73,22 @@
             <groupId>io.onde</groupId>
             <artifactId>onde-sdk-java-pro</artifactId>
             <version>${onde.version}</version>
+            <exclusions>
+                <!--
+                  resilience4j-core (transitive via onde-sdk-java-pro 09.07.3 forward kit)
+                  pulls in slf4j-api 1.7.30 which conflicts with Spring Boot 3.x's expected
+                  slf4j-api 2.x and breaks the @SpringBootTest-driven Logback initialisation
+                  with NOPLoggerFactory cast errors. Excluding the old slf4j-api here lets
+                  the Spring Boot starter's own slf4j-api 2.x take precedence on the test
+                  classpath. The resilience4j kit is a forward-only no-op in v0.1.0 (no
+                  production code path uses it) per D54.7-D54.9, so the exclusion does not
+                  drop any required logging surface from the runtime SDK either.
+                -->
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-api</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
 
         <!-- Spring Boot auto-configuration core -->

@@ -22,7 +22,6 @@ import io.onde.sdk.pro.spring.TestRuntimes;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
@@ -34,32 +33,23 @@ import org.springframework.stereotype.Component;
 
 /**
  * Integration tests for {@code consumer.error} lifecycle event emission through the Spring
- * Boot starter (D47.2; F-14 closure, prompt 09.07.1).
+ * Boot starter (D47.2; F-14 / F-16 closure, prompts 09.07.1 + 09.07.1.1).
  *
- * <h2>F-16 (NEW finding — see {@link ProducerRegisteredIntegrationTest} for full context)</h2>
+ * <h2>F-16 closure (prompt 09.07.1.1, 2026-05-09)</h2>
  *
- * <p>Reconnaissance for F-14 closure surfaced that the registrar's wired error reporter
- * <b>only records metrics</b> ({@code runtime.metrics().recordConsumerError(consumerId)})
- * and does NOT emit a {@code consumer.error} lifecycle event:
+ * <p>The two {@code @Disabled} tests added in 09.07.1 are now re-enabled. The underlying
+ * wiring landed in 09.07.1.1 Phase 3 (D47.2c):
  *
- * <pre>{@code
- * // OndeAnnotationRegistrar.java line 158-162
- * // Wire error reporter to record metrics on exception. Phase 7 will additionally emit a
- * // consumer.error lifecycle event from this same callback.
- * dispatcher = dispatcher.withErrorReporter(
- *         (event, t) -> runtime.metrics().recordConsumerError(am.consumerId()));
- * }</pre>
- *
- * <p>The "Phase 7 will additionally emit" comment in the registrar was never realised —
- * neither in 09.11 (the prompt that introduced the wiring) nor in any subsequent prompt.
- * Spec §6.2 (line 1041-1043) nevertheless promises emission ("an error reporter that emits
- * {@code consumer.error} lifecycle events when the developer's method throws (Phase 7 of
- * 09.11)"). Phase 5 of this prompt surfaces the spec inaccuracy.
- *
- * <p>The {@code consumerErrorEmittedWhenHandlerThrows} and {@code consumerHaltsAfterError}
- * tests below are {@link Disabled} pending the wiring follow-up. A passing
- * {@code metricsRecordConsumerErrorWhenHandlerThrows} smoke test verifies that the metric
- * counter at least gets incremented — the only behaviour that is genuinely wired today.
+ * <ul>
+ *   <li>{@code OndeAnnotationRegistrar.registerConsumer(...)} now composes a reporter that
+ *       fires both {@code OndeMetrics.recordConsumerError(...)} AND
+ *       {@code OndeRuntime.emitLifecycle(LifecycleSchemaHashes.CONSUMER_ERROR,
+ *       RuntimeLifecycleCodec.encodeError(...))}.
+ *   <li>{@code ConsumerDispatcher} gained an {@code AtomicBoolean halted} guard;
+ *       {@code onEvent(...)} returns immediately when halted, and {@code deliverGuarded}
+ *       sets {@code halted=true} after the reporter fires (one-way; not recoverable per
+ *       D47.2).
+ * </ul>
  */
 @SpringBootTest(classes = ConsumerErrorIntegrationTest.TestConsumerApp.class)
 class ConsumerErrorIntegrationTest {
@@ -74,6 +64,10 @@ class ConsumerErrorIntegrationTest {
     void resetState() {
         capture.clear();
         consumer.reset();
+        // D47.2c — dispatcher halt is one-way. To isolate failure-path tests across method
+        // ordering we re-register the consumer bean which replaces the dispatcher entry in
+        // OndeAnnotationRegistrar.consumerDispatchers with a fresh halted=false instance.
+        registrar.register(consumer);
     }
 
     @Test
@@ -112,13 +106,6 @@ class ConsumerErrorIntegrationTest {
     }
 
     @Test
-    @Disabled(
-            "F-16: consumer.error lifecycle event is NOT emitted in v0.1.0 — the wired "
-                    + "error reporter only records a metric (runtime.metrics()."
-                    + "recordConsumerError(...)). Codec exists in onde-protocol with full "
-                    + "unit tests; the registrar's TODO comment ('Phase 7 will additionally "
-                    + "emit a consumer.error lifecycle event') was never realised. See "
-                    + "class javadoc.")
     void consumerErrorEmittedWhenHandlerThrows() {
         try {
             emitter.emit("trigger-failure");
@@ -135,12 +122,6 @@ class ConsumerErrorIntegrationTest {
     }
 
     @Test
-    @Disabled(
-            "F-16: halt-after-error semantics (D47.2) are not enforced by ConsumerDispatcher "
-                    + "in v0.1.0 — after the error reporter fires the dispatcher continues "
-                    + "to accept subsequent onEvent(...) calls and re-invokes the handler. "
-                    + "A halt-and-emit guard belongs alongside the consumer.error emission "
-                    + "wiring; both ship together in the F-16 follow-up. See class javadoc.")
     void consumerHaltsAfterError() {
         try {
             emitter.emit("trigger-failure");
@@ -149,11 +130,12 @@ class ConsumerErrorIntegrationTest {
         }
         assertThat(consumer.invocationCount()).isEqualTo(1);
 
-        // Second event: consumer should be halted, not invoked. With the current wiring
-        // it WILL be invoked, so this assertion fails — hence @Disabled.
+        // Second event: consumer is halted (D47.2c) — onEvent must NOT invoke the handler
+        // and must NOT throw. Halt is one-way per the prompt's anti-pattern guidance ("don't
+        // make halt recoverable").
         emitter.emit("after-failure");
         assertThat(consumer.invocationCount())
-                .as("consumer should halt after first error per D47.2")
+                .as("consumer should halt after first error per D47.2 / D47.2c")
                 .isEqualTo(1);
     }
 
