@@ -157,7 +157,18 @@ class ProducerRegisteredIntegrationTest {
      */
     @SpringBootConfiguration
     @EnableAutoConfiguration(exclude = io.onde.sdk.pro.spring.OndeAutoConfiguration.class)
-    @ComponentScan(basePackageClasses = TestProducerApp.class)
+    @ComponentScan(
+            basePackageClasses = TestProducerApp.class,
+            // Restrict the scan to TestProducerService only — without the explicit filter,
+            // the lifecycle package's other inner-class @SpringBootConfiguration test apps
+            // (ConsumerErrorIntegrationTest.TestConsumerApp) get picked up and clash with
+            // this test's bean definitions when the surefire fork runs both classes in
+            // sequence.
+            useDefaultFilters = false,
+            includeFilters =
+                    @org.springframework.context.annotation.ComponentScan.Filter(
+                            type = org.springframework.context.annotation.FilterType.ASSIGNABLE_TYPE,
+                            classes = TestProducerService.class))
     public static class TestProducerApp {
 
         @Bean
