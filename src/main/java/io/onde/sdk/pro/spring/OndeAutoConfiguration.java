@@ -96,6 +96,18 @@ public class OndeAutoConfiguration {
         return new OndeBeanPostProcessor(runtime, registrar);
     }
 
+    /**
+     * D47.4c (F-16 closure, prompt 09.07.1.1 Phase 4) — Spring lifecycle participation that
+     * fires {@link OndeRuntime#shutdown()} on context shutdown. Combines {@code @PreDestroy} +
+     * {@code SmartLifecycle.stop()} so both production app shutdown AND
+     * {@code @SpringBootTest}-driven context cleanup observe the suspend events.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public OndeRuntimeShutdownLifecycle ondeRuntimeShutdownLifecycle(OndeRuntime runtime) {
+        return new OndeRuntimeShutdownLifecycle(runtime);
+    }
+
     // --- Default collaborators (each is @ConditionalOnMissingBean so users can override) ---
 
     @Bean
