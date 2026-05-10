@@ -97,3 +97,76 @@ here so the gap is visible.
 * `git push` and `gh repo create` — local commits only; remote push
   pending per the executing instruction.
 * Maven Central deploy — N/A by design (D47.4.4 / §10.3 forbids it).
+
+## D52 / 09.16 — PKCS#11 wiring (added 2026-05-10)
+
+`OndeAutoConfiguration.loadKeyMaterial(...)` now wires the
+`onde.signing.type=pkcs11` branch to the SDK's `Pkcs11EventSigner`
+(replacing the placeholder that threw "ships via D52"). The PIN is
+sourced from the env var named in
+`onde.signing.pkcs11.pin-env-var`; the slot id is currently fixed at
+`0` because the existing `Pkcs11Properties` record (introduced in
+09.11.0a Phase 5) does not carry a `slot` field. Adding a `slot`
+field to `Pkcs11Properties` would require touching the public
+configuration shape; we keep the v0.1.0 contract by defaulting to
+slot 0 (matches every cloud HSM and SoftHSM2's default token slot).
+Customers needing a non-zero slot for v0.1.0 wire a custom
+`ProducerKeyMaterial` `@Bean` and call
+`Pkcs11EventSigner.forSlot(library, slot, pin, alias)` directly.
+
+Tests:
+- `OndePropertiesTest` +1 (`pkcs11PropertiesBindFromKebabCaseYaml`)
+  exercises kebab-case binding for the `Pkcs11Properties` record.
+- `OndeAutoConfigurationPkcs11Test` (new file) covers all
+  validation paths in `loadPkcs11Key` — missing block, blank
+  config-path, blank alias, blank pin-env-var, unset pin-env-var.
+
+## SoftHSM2 testing posture (D52.6, added 2026-05-10)
+
+SoftHSM2 is not installed in the local development environment
+where 09.16 was executed, so the SoftHSM2-gated tests in
+`onde-sdk-java-core` (`Pkcs11EventSignerSoftHsmTest`),
+`onde-witness/witness-server` (`IdentityLoaderPkcs11SoftHsmTest`),
+and `onde-cli` (`KeyCommandSoftHsmTest`) were SKIPPED, not
+fabricated as PASS. Each test self-skips with a clear
+`assumeTrue` / `@EnabledIfSoftHsmAvailable` reason like
+"softhsm2-util not on PATH — install SoftHSM2 to enable".
+
+To run the SoftHSM-gated coverage on a CI image or developer
+host:
+
+1. Install SoftHSM2:
+   - Debian/Ubuntu: `apt-get install softhsm2`
+   - Fedora/RHEL:   `dnf install softhsm`
+   - macOS:         `brew install softhsm`
+2. Export `ONDE_PKCS11_PIN=1234` (matches the PIN the tests use
+   when initialising their per-test SoftHSM2 token).
+3. Re-run the build: `mvn test`.
+
+The unconditional unit tests (`Pkcs11ConfigTest`,
+`Pkcs11EventSignerWiringTest`, the witness/store config tests for
+the PKCS#11 path, and `KeyCommandTest`) all PASS without
+SoftHSM2 — they exercise input validation, factory error paths,
+and the algorithm-name / wiring contracts without instantiating a
+real SunPKCS11 provider.
+
+## Pre-existing test failures unrelated to D52 (added 2026-05-10)
+
+The starter's existing test suite has compilation and runtime
+gaps that pre-date D52:
+
+- `OndeAutoConfigurationTest` referenced
+  `EndpointAutoConfiguration` /
+  `WebEndpointAutoConfiguration` from
+  `spring-boot-actuator-autoconfigure` without the dep being
+  declared in test scope. Fixed in this prompt by adding the
+  test-scope dep so the new D52 tests can compile.
+- Several beans in `OndeIntegrationTest`,
+  `OndeBeanPostProcessorTest`, and the actuator-endpoint test
+  fail at runtime because the embedded chain-head store path
+  requires a writeable `onde.store.embedded-data-dir` and
+  references `io.onde.sdk.pro.persistence.internal.*` classes
+  that are stubs at v0.1.0. These failures pre-date D52 and are
+  out of scope for 09.16; the D52 contributions verify clean
+  via the targeted invocation:
+  `mvn test -Dtest='OndePropertiesTest,OndeAutoConfigurationPkcs11Test'`.

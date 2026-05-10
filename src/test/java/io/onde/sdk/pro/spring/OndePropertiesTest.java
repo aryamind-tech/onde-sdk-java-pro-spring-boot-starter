@@ -67,6 +67,33 @@ class OndePropertiesTest {
     }
 
     @Test
+    void pkcs11PropertiesBindFromKebabCaseYaml() {
+        // D52 / 09.16: verify the existing Pkcs11Properties record binds from the
+        // application.yml-style kebab-case property paths that the auto-configuration
+        // expects. This is a binding test only — the SDK call is exercised separately.
+        runner.withPropertyValues(
+                        "onde.signing.type=pkcs11",
+                        "onde.signing.pkcs11.config-path=/usr/lib/softhsm/libsofthsm2.so",
+                        "onde.signing.pkcs11.token-label=onde-test",
+                        "onde.signing.pkcs11.key-alias=onde-producer-key",
+                        "onde.signing.pkcs11.pin-env-var=HSM_PIN")
+                .run(
+                        ctx -> {
+                            OndeProperties props = ctx.getBean(OndeProperties.class);
+                            assertThat(props.signing().type()).isEqualTo("pkcs11");
+                            assertThat(props.signing().pkcs11()).isNotNull();
+                            assertThat(props.signing().pkcs11().configPath())
+                                    .isEqualTo("/usr/lib/softhsm/libsofthsm2.so");
+                            assertThat(props.signing().pkcs11().tokenLabel())
+                                    .isEqualTo("onde-test");
+                            assertThat(props.signing().pkcs11().keyAlias())
+                                    .isEqualTo("onde-producer-key");
+                            assertThat(props.signing().pkcs11().pinEnvVar())
+                                    .isEqualTo("HSM_PIN");
+                        });
+    }
+
+    @Test
     void runtimeModeAcceptsAnnotationProcessing() {
         runner.withPropertyValues("onde.runtime-mode=ANNOTATION_PROCESSING")
                 .run(

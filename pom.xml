@@ -102,6 +102,23 @@
             <optional>true</optional>
         </dependency>
 
+        <!--
+          Actuator-autoconfigure: needed in TEST scope only so the existing
+          OndeAutoConfigurationTest (which references EndpointAutoConfiguration
+          and WebEndpointAutoConfiguration) compiles. The runtime starter
+          guards actuator types with @ConditionalOnClass so production
+          deployments without actuator on the classpath are unaffected.
+          (Carry-over compile gap from 09.11.0a; test compilation was already
+          broken before D52 / 09.16. Adding the missing test-scope dep here
+          is the minimal fix that keeps the new D52 starter tests runnable.)
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-actuator-autoconfigure</artifactId>
+            <version>${spring-boot.version}</version>
+            <scope>test</scope>
+        </dependency>
+
         <!-- Test scope -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

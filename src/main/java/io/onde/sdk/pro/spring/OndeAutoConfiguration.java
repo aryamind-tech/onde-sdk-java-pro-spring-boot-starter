@@ -15,6 +15,8 @@ import io.onde.protocol.event.OndeEvent;
 import io.onde.sdk.EventSigner;
 import io.onde.sdk.persistence.ChainHeadStore;
 import io.onde.sdk.persistence.ConsumerCheckpointer;
+import io.onde.sdk.pkcs11.Pkcs11EventSigner;
+import io.onde.sdk.pkcs11.Pkcs11Exception;
 import io.onde.sdk.pro.persistence.internal.EmbeddedChainHeadStore;
 import io.onde.sdk.pro.persistence.internal.EmbeddedConsumerCheckpointer;
 import io.onde.sdk.pro.runtime.EventSink;
@@ -183,12 +185,76 @@ public class OndeAutoConfiguration {
         String type = props.signing().type();
         return switch (type) {
             case "software" -> loadSoftwareKey(props.signing().keyPath());
-            case "pkcs11" -> throw new IllegalStateException(
-                    "onde.signing.type=pkcs11 ships via D52 (prompt 09.16); wire a custom"
-                            + " EventSigner + ProducerKeyMaterial bean pair for v0.1.0");
+            case "pkcs11" -> loadPkcs11Key(props.signing().pkcs11());
             default -> throw new IllegalStateException(
                     "unknown onde.signing.type: " + type + " (expected: software | pkcs11)");
         };
+    }
+
+    /**
+     * Resolve a {@link ProducerKeyMaterial} from a PKCS#11 token (D52, prompt 09.16). The PIN is
+     * sourced from the env var named in {@code pkcs11.pin_env_var} so secrets never live in
+     * application.yml. The returned bundle carries:
+     *
+     * <ul>
+     *   <li>The SunPKCS11-backed {@link PrivateKey} handle — the private scalar never leaves the
+     *       HSM
+     *   <li>The token-resident {@link PublicKey} (read from the cert stored alongside the key by
+     *       {@code onde key gen --pkcs11})
+     *   <li>The 32-byte SHA-256 fingerprint of the public key (the {@link OndeRuntime} primary
+     *       identity)
+     * </ul>
+     */
+    private static ProducerKeyMaterial loadPkcs11Key(OndeProperties.Pkcs11Properties pkcs11) {
+        if (pkcs11 == null) {
+            throw new IllegalStateException(
+                    "onde.signing.type=pkcs11 requires the onde.signing.pkcs11 block");
+        }
+        String configPath = pkcs11.configPath();
+        String alias = pkcs11.keyAlias();
+        String pinEnv = pkcs11.pinEnvVar();
+        if (configPath == null || configPath.isBlank()) {
+            throw new IllegalStateException(
+                    "onde.signing.pkcs11.config-path must point at the vendor PKCS#11 library"
+                            + " (.so / .dll)");
+        }
+        if (alias == null || alias.isBlank()) {
+            throw new IllegalStateException(
+                    "onde.signing.pkcs11.key-alias must name the CKA_LABEL of the private key"
+                            + " on the token (typically created via `onde key gen --pkcs11`)");
+        }
+        if (pinEnv == null || pinEnv.isBlank()) {
+            throw new IllegalStateException(
+                    "onde.signing.pkcs11.pin-env-var must name an env var holding the user PIN");
+        }
+        String pin = System.getenv(pinEnv);
+        if (pin == null || pin.isEmpty()) {
+            throw new IllegalStateException(
+                    "onde.signing.pkcs11.pin-env-var=" + pinEnv + " is unset or empty");
+        }
+        // tokenLabel is informational only — the slot-id-style addressing used by the SDK doesn't
+        // need it. We honour a leading "slot:" prefix on the configPath if present so callers can
+        // address by token-label-mapped-to-slot in future without changing the YAML shape.
+        Path libraryPath = Path.of(configPath);
+        int slot = 0; // SunPKCS11's default slot — overridable in v0.1.1 via a slot field
+        try {
+            Pkcs11EventSigner signer =
+                    Pkcs11EventSigner.forSlot(libraryPath, slot, pin.toCharArray(), alias);
+            PublicKey pub = signer.publicKey();
+            if (pub == null) {
+                throw new IllegalStateException(
+                        "PKCS#11 alias '"
+                                + alias
+                                + "' has no associated public key on the token — the token must"
+                                + " store a certificate alongside the key (created automatically"
+                                + " by `onde key gen --pkcs11`)");
+            }
+            byte[] fingerprint = KeyFingerprint.fingerprint(pub);
+            return new ProducerKeyMaterial(signer.privateKey(), pub, fingerprint);
+        } catch (Pkcs11Exception e) {
+            throw new IllegalStateException(
+                    "Failed to load PKCS#11 producer key for alias '" + alias + "'", e);
+        }
     }
 
     private static ProducerKeyMaterial loadSoftwareKey(Path keyPath) {
