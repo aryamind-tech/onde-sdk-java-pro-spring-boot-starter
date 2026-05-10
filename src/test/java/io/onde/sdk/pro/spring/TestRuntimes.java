@@ -28,11 +28,20 @@ import java.util.Optional;
  * just produce a buildable runtime so the auto-config wiring tests can exercise bean
  * conditions without touching disk or RocksDB.
  */
-final class TestRuntimes {
+public final class TestRuntimes {
 
     private TestRuntimes() {}
 
-    static OndeRuntime minimal() {
+    public static OndeRuntime minimal() {
+        return minimalWithSink(event -> {});
+    }
+
+    /**
+     * Same as {@link #minimal()} but accepts a custom {@link io.onde.sdk.pro.runtime.EventSink}
+     * so the lifecycle integration tests (F-14 closure, prompt 09.07.1) can plug in a
+     * {@code LifecycleEventCapture} in place of the no-op sink.
+     */
+    public static OndeRuntime minimalWithSink(io.onde.sdk.pro.runtime.EventSink sink) {
         try {
             KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
             g.initialize(new ECGenParameterSpec("secp256r1"));
@@ -43,7 +52,7 @@ final class TestRuntimes {
                     .consumerCheckpointer(new InMemoryConsumerCheckpointer())
                     .signer(new EventSigner(kp.getPrivate()))
                     .producerKeyFingerprint(fp)
-                    .sink(event -> {})
+                    .sink(sink)
                     .build();
         } catch (Exception e) {
             throw new IllegalStateException("test runtime build failed", e);
