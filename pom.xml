@@ -60,6 +60,36 @@
         <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
     </properties>
 
+    <!--
+      GitHub Packages mirrors for sibling Aryamind artifacts. Auth is
+      supplied by a `github-packages` server-id in the consuming
+      developer's settings.xml or CI workflow. LAUNCH.01 Phase 2.
+
+      onde-sdk-java-core ships from the onde-sdk-java repo; onde-sdk-java-
+      pro ships from its own repo and is needed transitively for the
+      starter's runtime tests.
+    -->
+    <repositories>
+        <repository>
+            <id>github-onde-protocol</id>
+            <url>https://maven.pkg.github.com/aryamind-tech/onde-protocol</url>
+            <snapshots><enabled>true</enabled></snapshots>
+            <releases><enabled>true</enabled></releases>
+        </repository>
+        <repository>
+            <id>github-onde-sdk-java</id>
+            <url>https://maven.pkg.github.com/aryamind-tech/onde-sdk-java</url>
+            <snapshots><enabled>true</enabled></snapshots>
+            <releases><enabled>true</enabled></releases>
+        </repository>
+        <repository>
+            <id>github-onde-sdk-java-pro</id>
+            <url>https://maven.pkg.github.com/aryamind-tech/onde-sdk-java-pro</url>
+            <snapshots><enabled>true</enabled></snapshots>
+            <releases><enabled>true</enabled></releases>
+        </repository>
+    </repositories>
+
     <dependencies>
         <!-- Onde annotations (Apache 2.0) -->
         <dependency>
