@@ -135,6 +135,42 @@ public class OndeAutoConfiguration {
     }
 
     /**
+     * F-STORE-QUERY-ERGONOMICS item 6 — virtual-threads executor for heavy Onde call sites
+     * (consumer dispatch, EventSink, query iterators). Each task spawns a fresh virtual thread,
+     * Java 21 Loom. Applications opting out (e.g. carrier-thread-affinity-sensitive code) supply
+     * their own bean named {@code ondeVirtualExecutor}.
+     *
+     * <p>Reactive callers (Project Reactor / WebFlux): wrap blocking Onde calls in
+     * {@code Mono.fromCallable(...).subscribeOn(Schedulers.boundedElastic())}; the SDK does NOT
+     * provide a native reactive surface in v0.1.x. See the starter README "Virtual threads
+     * (Java 21) and reactive callers" section.
+     */
+    @Bean(name = "ondeVirtualExecutor")
+    @ConditionalOnMissingBean(name = "ondeVirtualExecutor")
+    public java.util.concurrent.ExecutorService ondeVirtualExecutor() {
+        return java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+    }
+
+    /**
+     * F-STORE-QUERY-ERGONOMICS item 12 — expose the {@link Pkcs11EventSigner} as a bean when
+     * {@code onde.signing.type=pkcs11}. Applications that need direct HSM metadata access (e.g.
+     * to retrieve the public key for trust-store setup) inject this bean; the canonical signing
+     * entry point remains {@link #ondeEventSigner}, which wraps the same PKCS#11 private-key
+     * handle as a standard {@link EventSigner}. The {@code @ConditionalOnProperty} guard means
+     * the bean is absent when signing is in software mode — applications that depend on it
+     * declaratively get a wiring failure on startup with a clear message.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+            prefix = "onde.signing",
+            name = "type",
+            havingValue = "pkcs11")
+    public Pkcs11EventSigner ondePkcs11Signer(OndeProperties props) {
+        return loadPkcs11Signer(props.signing().pkcs11());
+    }
+
+    /**
      * Default {@link EventSink} is a no-op — events advance the chain head but nothing is
      * persisted downstream. Applications wire their own sink (e.g. an Onde Store gRPC client)
      * by defining an {@code EventSink} bean.
@@ -218,6 +254,29 @@ public class OndeAutoConfiguration {
      * </ul>
      */
     private static ProducerKeyMaterial loadPkcs11Key(OndeProperties.Pkcs11Properties pkcs11) {
+        Pkcs11EventSigner signer = loadPkcs11Signer(pkcs11);
+        String alias = pkcs11.keyAlias();
+        PublicKey pub = signer.publicKey();
+        if (pub == null) {
+            throw new IllegalStateException(
+                    "PKCS#11 alias '"
+                            + alias
+                            + "' has no associated public key on the token — the token must"
+                            + " store a certificate alongside the key (created automatically"
+                            + " by `onde key gen --pkcs11`)");
+        }
+        byte[] fingerprint = KeyFingerprint.fingerprint(pub);
+        return new ProducerKeyMaterial(signer.privateKey(), pub, fingerprint);
+    }
+
+    /**
+     * F-STORE-QUERY-ERGONOMICS item 12 — shared PKCS#11 loader extracted so both the
+     * {@link ProducerKeyMaterial} bean and the {@link Pkcs11EventSigner} bean reach the same
+     * token via the same parameters. {@code Pkcs11EventSigner.forSlot} internally caches the
+     * SunPKCS11 provider per (library, slot) pair, so calling this twice during auto-config is
+     * cheap — the second call reuses the cached provider.
+     */
+    private static Pkcs11EventSigner loadPkcs11Signer(OndeProperties.Pkcs11Properties pkcs11) {
         if (pkcs11 == null) {
             throw new IllegalStateException(
                     "onde.signing.type=pkcs11 requires the onde.signing.pkcs11 block");
@@ -244,25 +303,10 @@ public class OndeAutoConfiguration {
             throw new IllegalStateException(
                     "onde.signing.pkcs11.pin-env-var=" + pinEnv + " is unset or empty");
         }
-        // tokenLabel is informational only — the slot-id-style addressing used by the SDK doesn't
-        // need it. We honour a leading "slot:" prefix on the configPath if present so callers can
-        // address by token-label-mapped-to-slot in future without changing the YAML shape.
         Path libraryPath = Path.of(configPath);
         int slot = 0; // SunPKCS11's default slot — overridable in v0.1.1 via a slot field
         try {
-            Pkcs11EventSigner signer =
-                    Pkcs11EventSigner.forSlot(libraryPath, slot, pin.toCharArray(), alias);
-            PublicKey pub = signer.publicKey();
-            if (pub == null) {
-                throw new IllegalStateException(
-                        "PKCS#11 alias '"
-                                + alias
-                                + "' has no associated public key on the token — the token must"
-                                + " store a certificate alongside the key (created automatically"
-                                + " by `onde key gen --pkcs11`)");
-            }
-            byte[] fingerprint = KeyFingerprint.fingerprint(pub);
-            return new ProducerKeyMaterial(signer.privateKey(), pub, fingerprint);
+            return Pkcs11EventSigner.forSlot(libraryPath, slot, pin.toCharArray(), alias);
         } catch (Pkcs11Exception e) {
             throw new IllegalStateException(
                     "Failed to load PKCS#11 producer key for alias '" + alias + "'", e);
