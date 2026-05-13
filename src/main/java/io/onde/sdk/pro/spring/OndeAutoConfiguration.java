@@ -152,6 +152,46 @@ public class OndeAutoConfiguration {
     }
 
     /**
+     * F-STORE-QUERY-ERGONOMICS item 15 — auto-discover {@code @MultiPartySigner}-annotated
+     * beans and register them in a {@link io.onde.sdk.pro.multiparty.MultiPartySignerRegistry}.
+     * Producers declaring {@code coSigners} / {@code thresholdSigners} on their
+     * {@code @OndeProducer} annotation resolve the named aliases through this registry.
+     *
+     * <p>Missing matching beans manifest only at invoke-time today (via
+     * {@code MultiPartySignerRegistry.require}'s throw); a future hook can add a startup-time
+     * validation against every producer's declared aliases. Out of scope for v0.1.x.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public io.onde.sdk.pro.multiparty.MultiPartySignerRegistry ondeMultiPartySignerRegistry(
+            org.springframework.context.ApplicationContext ctx) {
+        io.onde.sdk.pro.multiparty.MultiPartySignerRegistry registry =
+                new io.onde.sdk.pro.multiparty.MultiPartySignerRegistry();
+        // Scan all beans for @MultiPartySigner annotation and register by declared alias.
+        java.util.Map<String, Object> annotated =
+                ctx.getBeansWithAnnotation(io.onde.sdk.annotations.MultiPartySigner.class);
+        for (java.util.Map.Entry<String, Object> e : annotated.entrySet()) {
+            Object bean = e.getValue();
+            io.onde.sdk.annotations.MultiPartySigner annotation =
+                    org.springframework.core.annotation.AnnotationUtils.findAnnotation(
+                            bean.getClass(), io.onde.sdk.annotations.MultiPartySigner.class);
+            if (annotation == null) {
+                continue; // synthesized failure — defensive
+            }
+            if (!(bean instanceof io.onde.sdk.multiparty.MultiPartyEventSigner signer)) {
+                throw new IllegalStateException(
+                        "Bean '"
+                                + e.getKey()
+                                + "' annotated @MultiPartySigner must implement"
+                                + " io.onde.sdk.multiparty.MultiPartyEventSigner — got "
+                                + bean.getClass().getName());
+            }
+            registry.register(annotation.alias(), signer);
+        }
+        return registry;
+    }
+
+    /**
      * F-STORE-QUERY-ERGONOMICS item 12 — expose the {@link Pkcs11EventSigner} as a bean when
      * {@code onde.signing.type=pkcs11}. Applications that need direct HSM metadata access (e.g.
      * to retrieve the public key for trust-store setup) inject this bean; the canonical signing
